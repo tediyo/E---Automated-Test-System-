@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { 
   Play, 
@@ -9,24 +9,136 @@ import {
   Settings, 
   Plus,
   List,
-  Activity
+  Activity,
+  Edit,
+  Trash2,
+  Eye
 } from 'lucide-react';
+
+interface TestCase {
+  _id: string;
+  name: string;
+  description: string;
+  url: string;
+  timeout: number;
+  retryCount: number;
+  steps: any[];
+  createdBy: string;
+  createdAt: string;
+  isActive: boolean;
+}
+
+interface TestExecution {
+  _id: string;
+  testCaseId: string;
+  status: string;
+  startTime: string;
+  duration?: number;
+  executedBy: string;
+}
 
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('overview');
+  const [testCases, setTestCases] = useState<TestCase[]>([]);
+  const [executions, setExecutions] = useState<TestExecution[]>([]);
+  const [loading, setLoading] = useState(false);
 
   const stats = [
-    { label: 'Total Test Cases', value: '24', icon: FileText, color: 'text-blue-600' },
-    { label: 'Tests Run Today', value: '12', icon: Play, color: 'text-green-600' },
+    { label: 'Total Test Cases', value: testCases.length.toString(), icon: FileText, color: 'text-blue-600' },
+    { label: 'Tests Run Today', value: executions.filter(e => new Date(e.startTime).toDateString() === new Date().toDateString()).length.toString(), icon: Play, color: 'text-green-600' },
     { label: 'Success Rate', value: '94%', icon: BarChart3, color: 'text-purple-600' },
     { label: 'Avg Response Time', value: '2.3s', icon: Activity, color: 'text-orange-600' },
   ];
 
-  const recentTests = [
-    { id: '1', name: 'Login Flow Test', status: 'passed', duration: '3.2s', timestamp: '2 minutes ago' },
-    { id: '2', name: 'User Registration', status: 'failed', duration: '5.1s', timestamp: '15 minutes ago' },
-    { id: '3', name: 'Payment Process', status: 'passed', duration: '4.7s', timestamp: '1 hour ago' },
-  ];
+  const recentTests = executions
+    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime())
+    .slice(0, 3)
+    .map(execution => {
+      const testCase = testCases.find(tc => tc._id === execution.testCaseId);
+      return {
+        id: execution._id,
+        name: testCase?.name || 'Unknown Test',
+        status: execution.status,
+        duration: execution.duration ? `${execution.duration}ms` : 'N/A',
+        timestamp: new Date(execution.startTime).toLocaleString()
+      };
+    });
+
+  useEffect(() => {
+    if (activeTab === 'test-cases' || activeTab === 'executions') {
+      fetchData();
+    }
+  }, [activeTab]);
+
+  const fetchData = async () => {
+    setLoading(true);
+    try {
+      // Fetch test cases
+      const testCasesResponse = await fetch('/api/test-cases');
+      if (testCasesResponse.ok) {
+        const testCasesData = await testCasesResponse.json();
+        setTestCases(testCasesData.data?.testCases || []);
+      }
+
+      // Fetch executions
+      const executionsResponse = await fetch('/api/test-executions');
+      if (executionsResponse.ok) {
+        const executionsData = await executionsResponse.json();
+        setExecutions(executionsData.data?.executions || []);
+      }
+    } catch (error) {
+      console.error('Error fetching data:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const runTest = async (testCaseId: string) => {
+    try {
+      const response = await fetch('/api/test-executions/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          testId: testCaseId,
+          executedBy: 'user'
+        }),
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+        alert(`Test execution started! Execution ID: ${result.data.executionId}`);
+        // Refresh data
+        fetchData();
+      } else {
+        const error = await response.json();
+        alert(`Error: ${error.error}`);
+      }
+    } catch (error) {
+      alert('Failed to start test execution');
+    }
+  };
+
+  const deleteTestCase = async (testCaseId: string) => {
+    if (!confirm('Are you sure you want to delete this test case?')) return;
+
+    try {
+      const response = await fetch(`/api/test-cases/${testCaseId}`, {
+        method: 'DELETE',
+      });
+
+      if (response.ok) {
+        alert('Test case deleted successfully!');
+        fetchData();
+      } else {
+        const error = await response.json();
+        alert(`Error: ${error.error}`);
+      }
+    } catch (error) {
+      alert('Failed to delete test case');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -38,10 +150,10 @@ export default function Dashboard() {
               <h1 className="text-2xl font-bold text-gray-900">Automated Test System</h1>
             </div>
             <div className="flex items-center space-x-4">
-              <button className="btn-primary flex items-center space-x-2">
+              <Link href="/test-cases/new" className="btn-primary flex items-center space-x-2">
                 <Plus className="w-4 h-4" />
                 <span>New Test</span>
-              </button>
+              </Link>
             </div>
           </div>
         </div>
@@ -115,24 +227,30 @@ export default function Dashboard() {
               <div className="card">
                 <h3 className="text-lg font-medium text-gray-900 mb-4">Recent Test Executions</h3>
                 <div className="space-y-3">
-                  {recentTests.map((test) => (
-                    <div key={test.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                      <div>
-                        <p className="font-medium text-gray-900">{test.name}</p>
-                        <p className="text-sm text-gray-500">{test.timestamp}</p>
+                  {recentTests.length > 0 ? (
+                    recentTests.map((test) => (
+                      <div key={test.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                        <div>
+                          <p className="font-medium text-gray-900">{test.name}</p>
+                          <p className="text-sm text-gray-500">{test.timestamp}</p>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                            test.status === 'passed' 
+                              ? 'bg-green-100 text-green-800' 
+                              : test.status === 'failed'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-yellow-100 text-yellow-800'
+                          }`}>
+                            {test.status}
+                          </span>
+                          <span className="text-sm text-gray-500">{test.duration}</span>
+                        </div>
                       </div>
-                      <div className="flex items-center space-x-2">
-                        <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                          test.status === 'passed' 
-                            ? 'bg-green-100 text-green-800' 
-                            : 'bg-red-100 text-red-800'
-                        }`}>
-                          {test.status}
-                        </span>
-                        <span className="text-sm text-gray-500">{test.duration}</span>
-                      </div>
-                    </div>
-                  ))}
+                    ))
+                  ) : (
+                    <p className="text-gray-500 text-center py-4">No test executions yet</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -140,16 +258,147 @@ export default function Dashboard() {
         )}
 
         {activeTab === 'test-cases' && (
-          <div className="card">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">Test Cases</h2>
-            <p className="text-gray-600">Test case management interface will be implemented here.</p>
+          <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <h2 className="text-xl font-semibold text-gray-900">Test Cases</h2>
+              <Link href="/test-cases/new" className="btn-primary flex items-center space-x-2">
+                <Plus className="w-4 h-4" />
+                <span>Create New Test Case</span>
+              </Link>
+            </div>
+
+            {loading ? (
+              <div className="text-center py-8">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600 mx-auto"></div>
+                <p className="mt-2 text-gray-600">Loading test cases...</p>
+              </div>
+            ) : testCases.length > 0 ? (
+              <div className="grid gap-4">
+                {testCases.map((testCase) => (
+                  <div key={testCase._id} className="card">
+                    <div className="flex items-center justify-between">
+                      <div className="flex-1">
+                        <div className="flex items-center space-x-3">
+                          <h3 className="text-lg font-medium text-gray-900">{testCase.name}</h3>
+                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                            testCase.isActive ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                          }`}>
+                            {testCase.isActive ? 'Active' : 'Inactive'}
+                          </span>
+                        </div>
+                        <p className="text-gray-600 mt-1">{testCase.description}</p>
+                        <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
+                          <span>URL: {testCase.url}</span>
+                          <span>Steps: {testCase.steps.length}</span>
+                          <span>Timeout: {testCase.timeout}ms</span>
+                          <span>Created: {new Date(testCase.createdAt).toLocaleDateString()}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <button
+                          onClick={() => runTest(testCase._id)}
+                          className="btn-success flex items-center space-x-1"
+                        >
+                          <Play className="w-4 h-4" />
+                          <span>Run</span>
+                        </button>
+                        <Link
+                          href={`/test-cases/${testCase._id}/edit`}
+                          className="btn-secondary flex items-center space-x-1"
+                        >
+                          <Edit className="w-4 h-4" />
+                          <span>Edit</span>
+                        </Link>
+                        <button
+                          onClick={() => deleteTestCase(testCase._id)}
+                          className="btn-error flex items-center space-x-1"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="card text-center py-12">
+                <FileText className="w-12 h-12 text-gray-400 mx-auto mb-4" />
+                <h3 className="text-lg font-medium text-gray-900 mb-2">No test cases yet</h3>
+                <p className="text-gray-600 mb-4">Get started by creating your first test case</p>
+                <Link href="/test-cases/new" className="btn-primary">
+                  Create Test Case
+                </Link>
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'executions' && (
-          <div className="card">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">Test Executions</h2>
-            <p className="text-gray-600">Test execution monitoring interface will be implemented here.</p>
+          <div className="space-y-6">
+            <div className="flex justify-between items-center">
+              <h2 className="text-xl font-semibold text-gray-900">Test Executions</h2>
+            </div>
+
+            {loading ? (
+              <div className="text-center py-8">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600 mx-auto"></div>
+                <p className="mt-2 text-gray-600">Loading executions...</p>
+              </div>
+            ) : executions.length > 0 ? (
+              <div className="grid gap-4">
+                {executions.map((execution) => {
+                  const testCase = testCases.find(tc => tc._id === execution.testCaseId);
+                  return (
+                    <div key={execution._id} className="card">
+                      <div className="flex items-center justify-between">
+                        <div className="flex-1">
+                          <div className="flex items-center space-x-3">
+                            <h3 className="text-lg font-medium text-gray-900">
+                              {testCase?.name || 'Unknown Test Case'}
+                            </h3>
+                            <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                              execution.status === 'passed' ? 'bg-green-100 text-green-800' :
+                              execution.status === 'failed' ? 'bg-red-100 text-red-800' :
+                              execution.status === 'running' ? 'bg-blue-100 text-blue-800' :
+                              'bg-gray-100 text-gray-800'
+                            }`}>
+                              {execution.status}
+                            </span>
+                          </div>
+                          <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
+                            <span>Started: {new Date(execution.startTime).toLocaleString()}</span>
+                            {execution.duration && <span>Duration: {execution.duration}ms</span>}
+                            <span>Executed by: {execution.executedBy}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <Link
+                            href={`/executions/${execution._id}`}
+                            className="btn-secondary flex items-center space-x-1"
+                          >
+                            <Eye className="w-4 h-4" />
+                            <span>View</span>
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="card text-center py-12">
+                <Play className="w-12 h-12 text-gray-400 mx-auto mb-4" />
+                <h3 className="text-lg font-medium text-gray-900 mb-2">No test executions yet</h3>
+                <p className="text-gray-600 mb-4">Run a test case to see executions here</p>
+                <button
+                  onClick={() => setActiveTab('test-cases')}
+                  className="btn-primary"
+                >
+                  Go to Test Cases
+                </button>
+              </div>
+            )}
           </div>
         )}
 
