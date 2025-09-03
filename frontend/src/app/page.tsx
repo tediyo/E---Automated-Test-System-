@@ -2,11 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { 
-  Play, 
-  FileText, 
-  BarChart3, 
-  Settings, 
+import {
+  Play,
+  FileText,
+  BarChart3,
+  Settings,
   Plus,
   List,
   Activity,
@@ -14,6 +14,8 @@ import {
   Trash2,
   Eye
 } from 'lucide-react';
+import { io, Socket } from 'socket.io-client';
+import Logo from '../components/Logo';
 
 interface TestCase {
   _id: string;
@@ -42,6 +44,9 @@ export default function Dashboard() {
   const [testCases, setTestCases] = useState<TestCase[]>([]);
   const [executions, setExecutions] = useState<TestExecution[]>([]);
   const [loading, setLoading] = useState(false);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [activeExecutions, setActiveExecutions] = useState<Set<string>>(new Set());
+  const [executionProgress, setExecutionProgress] = useState<Record<string, any>>({});
 
   const stats = [
     { label: 'Total Test Cases', value: testCases.length.toString(), icon: FileText, color: 'text-blue-600' },
@@ -65,7 +70,45 @@ export default function Dashboard() {
     });
 
   useEffect(() => {
-    if (activeTab === 'test-cases' || activeTab === 'executions') {
+    // Initialize Socket.io connection
+    const newSocket = io('http://localhost:3001');
+    setSocket(newSocket);
+
+    newSocket.on('connect', () => {
+      console.log('Connected to WebSocket server');
+    });
+
+    newSocket.on('test-progress', (data) => {
+      console.log('Test progress:', data);
+      setExecutionProgress(prev => ({
+        ...prev,
+        [data.executionId]: data
+      }));
+    });
+
+    newSocket.on('test-complete', (data) => {
+      console.log('Test completed:', data);
+      setActiveExecutions(prev => {
+        const newSet = new Set(prev);
+        newSet.delete(data.executionId);
+        return newSet;
+      });
+      setExecutionProgress(prev => {
+        const newProgress = { ...prev };
+        delete newProgress[data.executionId];
+        return newProgress;
+      });
+      // Refresh data after test completion
+      fetchData();
+    });
+
+    return () => {
+      newSocket.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'test-cases' || activeTab === 'executions' || activeTab === 'overview') {
       fetchData();
     }
   }, [activeTab]);
@@ -73,14 +116,12 @@ export default function Dashboard() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      // Fetch test cases
       const testCasesResponse = await fetch('/api/test-cases');
       if (testCasesResponse.ok) {
         const testCasesData = await testCasesResponse.json();
         setTestCases(testCasesData.data?.testCases || []);
       }
 
-      // Fetch executions
       const executionsResponse = await fetch('/api/test-executions');
       if (executionsResponse.ok) {
         const executionsData = await executionsResponse.json();
@@ -108,8 +149,17 @@ export default function Dashboard() {
 
       if (response.ok) {
         const result = await response.json();
-        alert(`Test execution started! Execution ID: ${result.data.executionId}`);
-        // Refresh data
+        const executionId = result.data.executionId;
+        
+        // Add to active executions
+        setActiveExecutions(prev => new Set(prev).add(executionId));
+        
+        // Join the execution room for real-time updates
+        if (socket) {
+          socket.emit('join-test-execution', executionId);
+        }
+        
+        alert(`Test execution started! Execution ID: ${executionId}\n\nChrome browser will open shortly to show the test simulation.`);
         fetchData();
       } else {
         const error = await response.json();
@@ -140,26 +190,20 @@ export default function Dashboard() {
     }
   };
 
-  return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <header className="bg-white shadow-sm border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center h-16">
-            <div className="flex items-center">
-              <h1 className="text-2xl font-bold text-gray-900">Automated Test System</h1>
-            </div>
-            <div className="flex items-center space-x-4">
-              <Link href="/test-cases/new" className="btn-primary flex items-center space-x-2">
-                <Plus className="w-4 h-4" />
-                <span>New Test</span>
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+  const getExecutionStatus = (executionId: string) => {
+    if (activeExecutions.has(executionId)) {
+      return 'running';
+    }
+    const execution = executions.find(e => e._id === executionId);
+    return execution?.status || 'unknown';
+  };
 
-      {/* Navigation Tabs */}
+  const getExecutionProgress = (executionId: string) => {
+    return executionProgress[executionId];
+  };
+
+  return (
+    <div>
       <nav className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex space-x-8">
@@ -187,11 +231,9 @@ export default function Dashboard() {
         </div>
       </nav>
 
-      {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {activeTab === 'overview' && (
           <div className="space-y-8">
-            {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
               {stats.map((stat, index) => (
                 <div key={index} className="card">
@@ -208,7 +250,6 @@ export default function Dashboard() {
               ))}
             </div>
 
-            {/* Quick Actions */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="card">
                 <h3 className="text-lg font-medium text-gray-900 mb-4">Quick Actions</h3>
@@ -236,10 +277,12 @@ export default function Dashboard() {
                         </div>
                         <div className="flex items-center space-x-2">
                           <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                            test.status === 'passed' 
-                              ? 'bg-green-100 text-green-800' 
+                            test.status === 'passed'
+                              ? 'bg-green-100 text-green-800'
                               : test.status === 'failed'
                               ? 'bg-red-100 text-red-800'
+                              : test.status === 'running'
+                              ? 'bg-blue-100 text-blue-800'
                               : 'bg-yellow-100 text-yellow-800'
                           }`}>
                             {test.status}
@@ -274,52 +317,69 @@ export default function Dashboard() {
               </div>
             ) : testCases.length > 0 ? (
               <div className="grid gap-4">
-                {testCases.map((testCase) => (
-                  <div key={testCase._id} className="card">
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1">
-                        <div className="flex items-center space-x-3">
-                          <h3 className="text-lg font-medium text-gray-900">{testCase.name}</h3>
-                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                            testCase.isActive ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                          }`}>
-                            {testCase.isActive ? 'Active' : 'Inactive'}
-                          </span>
+                {testCases.map((testCase) => {
+                  const isRunning = Array.from(activeExecutions).some(execId => {
+                    const execution = executions.find(e => e._id === execId);
+                    return execution?.testCaseId === testCase._id;
+                  });
+                  
+                  return (
+                    <div key={testCase._id} className="card">
+                      <div className="flex items-center justify-between">
+                        <div className="flex-1">
+                          <div className="flex items-center space-x-3">
+                            <h3 className="text-lg font-medium text-gray-900">{testCase.name}</h3>
+                            <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                              testCase.isActive ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                            }`}>
+                              {testCase.isActive ? 'Active' : 'Inactive'}
+                            </span>
+                            {isRunning && (
+                              <span className="px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800 animate-pulse">
+                                Running...
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-gray-600 mt-1">{testCase.description}</p>
+                          <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
+                            <span>URL: {testCase.url}</span>
+                            <span>Steps: {testCase.steps.length}</span>
+                            <span>Timeout: {testCase.timeout}ms</span>
+                            <span>Created: {new Date(testCase.createdAt).toLocaleDateString()}</span>
+                          </div>
                         </div>
-                        <p className="text-gray-600 mt-1">{testCase.description}</p>
-                        <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
-                          <span>URL: {testCase.url}</span>
-                          <span>Steps: {testCase.steps.length}</span>
-                          <span>Timeout: {testCase.timeout}ms</span>
-                          <span>Created: {new Date(testCase.createdAt).toLocaleDateString()}</span>
+                        <div className="flex items-center space-x-2">
+                          <button
+                            onClick={() => runTest(testCase._id)}
+                            disabled={isRunning}
+                            className={`flex items-center space-x-1 ${
+                              isRunning 
+                                ? 'bg-gray-400 cursor-not-allowed' 
+                                : 'btn-success'
+                            }`}
+                          >
+                            <Play className="w-4 h-4" />
+                            <span>{isRunning ? 'Running...' : 'Run'}</span>
+                          </button>
+                          <Link
+                            href={`/test-cases/${testCase._id}/edit`}
+                            className="btn-secondary flex items-center space-x-1"
+                          >
+                            <Edit className="w-4 h-4" />
+                            <span>Edit</span>
+                          </Link>
+                          <button
+                            onClick={() => deleteTestCase(testCase._id)}
+                            className="btn-error flex items-center space-x-1"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                            <span>Delete</span>
+                          </button>
                         </div>
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <button
-                          onClick={() => runTest(testCase._id)}
-                          className="btn-success flex items-center space-x-1"
-                        >
-                          <Play className="w-4 h-4" />
-                          <span>Run</span>
-                        </button>
-                        <Link
-                          href={`/test-cases/${testCase._id}/edit`}
-                          className="btn-secondary flex items-center space-x-1"
-                        >
-                          <Edit className="w-4 h-4" />
-                          <span>Edit</span>
-                        </Link>
-                        <button
-                          onClick={() => deleteTestCase(testCase._id)}
-                          className="btn-error flex items-center space-x-1"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                          <span>Delete</span>
-                        </button>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="card text-center py-12">
@@ -349,6 +409,9 @@ export default function Dashboard() {
               <div className="grid gap-4">
                 {executions.map((execution) => {
                   const testCase = testCases.find(tc => tc._id === execution.testCaseId);
+                  const isRunning = activeExecutions.has(execution._id);
+                  const progress = getExecutionProgress(execution._id);
+                  
                   return (
                     <div key={execution._id} className="card">
                       <div className="flex items-center justify-between">
@@ -365,7 +428,26 @@ export default function Dashboard() {
                             }`}>
                               {execution.status}
                             </span>
+                            {isRunning && (
+                              <span className="px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800 animate-pulse">
+                                Running...
+                              </span>
+                            )}
                           </div>
+                          
+                          {progress && (
+                            <div className="mt-2 p-3 bg-blue-50 rounded-lg">
+                              <p className="text-sm text-blue-800 font-medium">
+                                Step {progress.step}: {progress.message}
+                              </p>
+                              {progress.duration && (
+                                <p className="text-xs text-blue-600 mt-1">
+                                  Duration: {progress.duration}ms
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          
                           <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
                             <span>Started: {new Date(execution.startTime).toLocaleString()}</span>
                             {execution.duration && <span>Duration: {execution.duration}ms</span>}
@@ -399,20 +481,6 @@ export default function Dashboard() {
                 </button>
               </div>
             )}
-          </div>
-        )}
-
-        {activeTab === 'reports' && (
-          <div className="card">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">Reports</h2>
-            <p className="text-gray-600">Performance reports and analytics will be implemented here.</p>
-          </div>
-        )}
-
-        {activeTab === 'settings' && (
-          <div className="card">
-            <h2 className="text-xl font-semibold text-gray-900 mb-4">Settings</h2>
-            <p className="text-gray-600">System configuration and settings will be implemented here.</p>
           </div>
         )}
       </main>

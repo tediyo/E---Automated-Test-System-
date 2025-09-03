@@ -264,3 +264,4 @@ For issues and questions:
 - [ ] Mobile app testing support
 - [ ] AI-powered test generation
 - [ ] Performance regression detection
+'
