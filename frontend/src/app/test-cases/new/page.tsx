@@ -83,6 +83,11 @@ export default function NewTestCase() {
     }
 
     try {
+      console.log('Sending test case data:', {
+        ...testCase,
+        createdBy: 'user'
+      });
+
       const response = await fetch('/api/test-cases', {
         method: 'POST',
         headers: {
@@ -94,16 +99,22 @@ export default function NewTestCase() {
         }),
       });
 
+      console.log('Response status:', response.status);
+      console.log('Response headers:', response.headers);
+
       if (response.ok) {
         const result = await response.json();
+        console.log('Success response:', result);
         alert('Test case created successfully!');
         router.push('/');
       } else {
         const error = await response.json();
-        alert(`Error: ${error.error}`);
+        console.error('Error response:', error);
+        alert(`Error: ${error.error || 'Unknown error occurred'}`);
       }
     } catch (error) {
-      alert('Failed to create test case');
+      console.error('Network error:', error);
+      alert(`Failed to create test case: ${error instanceof Error ? error.message : 'Network error'}`);
     }
   };
 
